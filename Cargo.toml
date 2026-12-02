@@ -8,3 +8,9 @@ crossterm = "0.29.0"
 nvml-wrapper = "0.13.0"
 ratatui = "0.30.2"
 sysinfo = "0.40.5"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
