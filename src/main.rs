@@ -5,7 +5,7 @@ use crossterm::{
 };
 use nvml_wrapper::Nvml;
 use ratatui::{
-    Terminal,
+    Frame, Terminal,
     backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout},
     style::{Color, Style},
@@ -30,6 +30,74 @@ struct SystemMetrics {
     gpu_mem_used: u64,
     gpu_mem_total: u64,
 }
+
+/// Fraction `used / total` for a gauge, clamped to `0.0..=1.0`.
+///
+/// `Gauge::ratio` panics outside that range, and `total` is 0 before the first sample.
+fn usage_ratio(used: u64, total: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    let ratio = used as f64 / total as f64;
+    ratio.clamp(0.0, 1.0)
+}
+
+/// Fraction for a gauge from a 0-100 percentage, clamped to `0.0..=1.0`.
+fn percent_ratio(percent: f64) -> f64 {
+    let ratio = percent / 100.0;
+    ratio.clamp(0.0, 1.0)
+}
+
+fn render(frame: &mut Frame, metrics: &SystemMetrics) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(25), // CPU
+            Constraint::Percentage(25), // RAM
+            Constraint::Percentage(25), // GPU Util
+            Constraint::Percentage(25), // GPU Mem
+        ])
+        .split(frame.area());
+
+    // # CPU
+    let cpu_gauge = Gauge::default()
+        .block(Block::default().title(" CPU Usage ").borders(Borders::ALL))
+        .gauge_style(Style::default().fg(Color::Green))
+        .ratio(percent_ratio(f64::from(metrics.cpu_usage)));
+
+    // # RAM
+    let ram_used_gib = metrics.ram_used_bytes as f64 / BYTES_PER_GIB;
+    let ram_total_gib = metrics.ram_total_bytes as f64 / BYTES_PER_GIB;
+    let ram_label = format!(" RAM Usage ({ram_used_gib:.1} / {ram_total_gib:.1} GiB) ");
+
+    let ram_gauge = Gauge::default()
+        .block(Block::default().title(ram_label).borders(Borders::ALL))
+        .gauge_style(Style::default().fg(Color::Cyan))
+        .ratio(usage_ratio(metrics.ram_used_bytes, metrics.ram_total_bytes));
+
+    // # GPU
+    let gpu = Gauge::default()
+        .block(
+            Block::default()
+                .title(" GPU Processor ")
+                .borders(Borders::ALL),
+        )
+        .gauge_style(Style::default().fg(Color::Magenta))
+        .ratio(percent_ratio(f64::from(metrics.gpu_usage)));
+    let gpu_mem_used_mib = metrics.gpu_mem_used as f64 / BYTES_PER_MIB;
+    let gpu_mem_total_mib = metrics.gpu_mem_total as f64 / BYTES_PER_MIB;
+    let gpu_mem_title = format!(" GPU Memory ({gpu_mem_used_mib:.0}/{gpu_mem_total_mib:.0} MiB) ");
+    let gpu_mem = Gauge::default()
+        .block(Block::default().title(gpu_mem_title).borders(Borders::ALL))
+        .gauge_style(Style::default().fg(Color::Red))
+        .ratio(usage_ratio(metrics.gpu_mem_used, metrics.gpu_mem_total));
+
+    frame.render_widget(cpu_gauge, chunks[0]);
+    frame.render_widget(ram_gauge, chunks[1]);
+    frame.render_widget(gpu, chunks[2]);
+    frame.render_widget(gpu_mem, chunks[3]);
+}
+
 fn main() -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut current_metrics = SystemMetrics::default();
@@ -95,76 +163,14 @@ fn main() -> Result<()> {
             current_metrics = latest_metrics;
         }
 
-        terminal.draw(|frame| {
-            let chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Percentage(50), // Top half for CPU
-                    Constraint::Percentage(50), // Bottom half for RAM
-                    Constraint::Percentage(25), // GPU Util
-                    Constraint::Percentage(25), // GPU Mem
-                ])
-                .split(frame.area());
-
-            // # CPU
-            let cpu_gauge = Gauge::default()
-                .block(Block::default().title(" CPU Usage ").borders(Borders::ALL))
-                .gauge_style(Style::default().fg(Color::Green))
-                .percent(current_metrics.cpu_usage as u16);
-
-            // # RAM
-            let ram_used_gib = current_metrics.ram_used_bytes as f64 / BYTES_PER_GIB;
-            let ram_total_gib = current_metrics.ram_total_bytes as f64 / BYTES_PER_GIB;
-            let ram_mem_pct = (current_metrics.ram_used_bytes as f64
-                / current_metrics.ram_total_bytes as f64)
-                * 100.0;
-            // Total is 0 until the first metrics arrive; avoid NaN in the ratio.
-            let mut ram_ratio = 0.0;
-            if ram_total_gib > 0.0 {
-                ram_ratio = ram_used_gib / ram_total_gib;
-            }
-            let ram_label = format!(" RAM Usage ({ram_used_gib:.1} / {ram_total_gib:.1} GiB) ");
-
-            let ram_gauge = Gauge::default()
-                .block(Block::default().title(ram_label).borders(Borders::ALL))
-                .gauge_style(Style::default().fg(Color::Cyan))
-                .percent(ram_mem_pct as u16);
-            // # GPU
-            let gpu = Gauge::default()
-                .block(
-                    Block::default()
-                        .title(" GPU Processor ")
-                        .borders(Borders::ALL),
-                )
-                .gauge_style(Style::default().fg(Color::Magenta))
-                .percent(current_metrics.gpu_usage as u16);
-            let gpu_mem_pct = ((current_metrics.gpu_mem_used as f64
-                / current_metrics.gpu_mem_total as f64)
-                * 100.0) as u16;
-            let gpu_mem_title = format!(
-                " GPU Memory ({}/{} MB) ",
-                current_metrics.gpu_mem_used  / BYTES_PER_MIB as u64,
-                current_metrics.gpu_mem_total / BYTES_PER_MIB as u64
-            );
-            let gpu_mem = Gauge::default()
-                .block(Block::default().title(gpu_mem_title).borders(Borders::ALL))
-                .gauge_style(Style::default().fg(Color::Red))
-                .percent(gpu_mem_pct);
-
-            // 4. Render widgets into their specific chunks
-            frame.render_widget(cpu_gauge, chunks[0]);
-            frame.render_widget(ram_gauge, chunks[1]);
-            frame.render_widget(gpu, chunks[2]);
-            frame.render_widget(gpu_mem, chunks[3]);
-        })?;
+        terminal.draw(|frame| render(frame, &current_metrics))?;
 
         // Keyboard input
-        if event::poll(Duration::from_millis(50))? {
-            if let Event::Key(key) = event::read()? {
-                if key.code == KeyCode::Char('q') {
-                    break;
-                }
-            }
+        if event::poll(Duration::from_millis(50))?
+            && let Event::Key(key) = event::read()?
+            && key.code == KeyCode::Char('q')
+        {
+            break;
         }
     }
 
@@ -173,4 +179,16 @@ fn main() -> Result<()> {
     stdout().execute(LeaveAlternateScreen)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_ratio_stays_in_gauge_range() {
+        assert!(usage_ratio(5, 0).abs() < f64::EPSILON);
+        assert!((usage_ratio(1, 4) - 0.25).abs() < f64::EPSILON);
+        assert!((usage_ratio(8, 4) - 1.0).abs() < f64::EPSILON);
+    }
 }
