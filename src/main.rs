@@ -16,10 +16,13 @@ use ratatui::{
     widgets::{Block, Borders, Gauge},
 };
 
+const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
 #[derive(Default)]
 struct SystemMetrics {
     cpu_usage: f32,
-    ram_usage: f64,
+    ram_used_bytes: u64,
+    ram_total_bytes: u64,
 }
 fn main() -> Result<()> {
     let (tx, rx) = mpsc::channel();
@@ -34,7 +37,8 @@ fn main() -> Result<()> {
 
             let metrics = SystemMetrics {
                 cpu_usage: sys.global_cpu_usage(),
-                ram_usage: (sys.used_memory() as f64 / sys.total_memory() as f64) * 100.0,
+                ram_used_bytes: sys.used_memory(),
+                ram_total_bytes: sys.total_memory(),
             };
 
             // Send the data. If the UI thread has closed, break the loop.
@@ -72,10 +76,20 @@ fn main() -> Result<()> {
                 .gauge_style(Style::default().fg(Color::Green))
                 .percent(current_metrics.cpu_usage as u16);
 
+            let ram_used_gib = current_metrics.ram_used_bytes as f64 / BYTES_PER_GIB;
+            let ram_total_gib = current_metrics.ram_total_bytes as f64 / BYTES_PER_GIB;
+            // Total is 0 until the first metrics arrive; avoid NaN in the ratio.
+            let mut ram_ratio = 0.0;
+            if ram_total_gib > 0.0 {
+                ram_ratio = ram_used_gib / ram_total_gib;
+            }
+            let ram_label = format!("{ram_used_gib:.1} / {ram_total_gib:.1} GiB");
+
             let ram_gauge = Gauge::default()
                 .block(Block::default().title(" RAM Usage ").borders(Borders::ALL))
                 .gauge_style(Style::default().fg(Color::Cyan))
-                .percent(current_metrics.ram_usage as u16);
+                .ratio(ram_ratio)
+                .label(ram_label);
 
             // 4. Render widgets into their specific chunks
             f.render_widget(cpu_gauge, chunks[0]);
